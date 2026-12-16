@@ -8,19 +8,36 @@ import { timingSafeEqual } from "crypto";
 dotenv.config();
 
 // ESP32 crash events. shortcut: kept in memory, so a restart or a second instance loses them; move to a database for production.
-interface DeviceCrashEvent {
-  id: number;
-  receivedAt: string;
-  deviceId: string;
-  gForce: number;
-  speedKmh: number;
-  rolloverAngleDeg: number;
-  airbagDeployed: boolean;
-  lat?: number;
-  lng?: number;
-}
-const deviceEvents: DeviceCrashEvent[] = [];
+type DeviceEvent = { id: number; receivedAt: string; deviceId: string } & (
+  | {
+      type: "crash";
+      gForce: number;
+      speedKmh: number;
+      rolloverAngleDeg: number;
+      airbagDeployed: boolean;
+      lat?: number;
+      lng?: number;
+    }
+  | { type: "reset" }
+);
+const deviceEvents: DeviceEvent[] = [];
 let lastDeviceEventId = 0;
+
+function addDeviceEvent(event: DeviceEvent) {
+  deviceEvents.push(event);
+  if (deviceEvents.length > 50) deviceEvents.shift();
+}
+
+// Express middleware for the ESP32 endpoints. Header: X-Device-Key: <DEVICE_API_KEY>
+function requireDeviceKey(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (!process.env.DEVICE_API_KEY) {
+    return res.status(503).json({ success: false, error: "DEVICE_API_KEY is not configured on the server" });
+  }
+  if (!deviceKeyMatches(req.get("x-device-key") || "")) {
+    return res.status(401).json({ success: false, error: "Invalid device key" });
+  }
+  next();
+}
 
 function deviceKeyMatches(provided: string): boolean {
   const expected = process.env.DEVICE_API_KEY;
@@ -57,14 +74,7 @@ async function startServer() {
   });
 
   // ESP32 crash report. Header: X-Device-Key: <DEVICE_API_KEY>
-  app.post("/api/device/crash", (req, res) => {
-    if (!process.env.DEVICE_API_KEY) {
-      return res.status(503).json({ success: false, error: "DEVICE_API_KEY is not configured on the server" });
-    }
-    if (!deviceKeyMatches(req.get("x-device-key") || "")) {
-      return res.status(401).json({ success: false, error: "Invalid device key" });
-    }
-
+  app.post("/api/device/crash", requireDeviceKey, (req, res) => {
     const body = req.body || {};
     const gForce = optionalNumber(body.gForce, 0, 200);
     const speedKmh = optionalNumber(body.speedKmh, 0, 400);
@@ -78,23 +88,36 @@ async function startServer() {
       });
     }
 
-    const event: DeviceCrashEvent = {
+    const event: DeviceEvent = {
       id: ++lastDeviceEventId,
       receivedAt: new Date().toISOString(),
       deviceId: String(body.deviceId || "esp32").slice(0, 64),
+      type: "crash",
       gForce,
       speedKmh: speedKmh ?? 0,
       rolloverAngleDeg: rolloverAngleDeg ?? 0,
       airbagDeployed: body.airbagDeployed === true || body.airbagDeployed === "true",
       ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
     };
-    deviceEvents.push(event);
-    if (deviceEvents.length > 50) deviceEvents.shift();
-    console.log(`Device crash #${event.id} from ${event.deviceId}: ${event.gForce}G`);
+    addDeviceEvent(event);
+    console.log(`Device crash #${event.id} from ${event.deviceId}: ${gForce}G`);
     res.status(201).json({ success: true, id: event.id });
   });
 
-  // Dashboard polls this for crashes newer than ?after=<id>.
+  // ESP32 reset button pressed: dashboards stop the siren and close the incident.
+  app.post("/api/device/reset", requireDeviceKey, (req, res) => {
+    const event: DeviceEvent = {
+      id: ++lastDeviceEventId,
+      receivedAt: new Date().toISOString(),
+      deviceId: String(req.body?.deviceId || "esp32").slice(0, 64),
+      type: "reset",
+    };
+    addDeviceEvent(event);
+    console.log(`Device reset #${event.id} from ${event.deviceId}`);
+    res.status(201).json({ success: true, id: event.id });
+  });
+
+  // Dashboard polls this for device events (crash / reset) newer than ?after=<id>.
   app.get("/api/device/events", (req, res) => {
     const after = Number(req.query.after) || 0;
     res.json({ latestId: lastDeviceEventId, events: deviceEvents.filter((e) => e.id > after) });
