@@ -30,4 +30,25 @@ const ev = after.events.find((e) => e.id === id);
 assert.ok(ev, "event must appear in feed");
 assert.equal(ev.speedKmh, 0, "speed 0 must stay 0");
 assert.equal(ev.lat, 12.9352);
-console.log(`PASS: device endpoint ok (event #${id})`);
+assert.equal(ev.type, "crash");
+
+const postReset = (k) =>
+  fetch(`${base}/api/device/reset`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(k ? { "x-device-key": k } : {}) },
+    body: JSON.stringify({ deviceId: "test-node" }),
+  });
+assert.equal((await postReset()).status, 401, "reset without key must be rejected");
+const r = await postReset(key);
+assert.equal(r.status, 201);
+const { id: resetId } = await r.json();
+const feed = await (await fetch(`${base}/api/device/events?after=${id}`)).json();
+assert.equal(feed.events.find((e) => e.id === resetId)?.source, "device", "board reset must appear in feed");
+
+// App "Reset incident": what the board looks for (source "app" after its crash id).
+const a = await fetch(`${base}/api/incident/reset`, { method: "POST" });
+assert.equal(a.status, 201);
+const boardView = await (await fetch(`${base}/api/device/events?after=${id}`)).text();
+assert.ok(boardView.includes('"source":"app"'), "board must see the app reset");
+
+console.log(`PASS: device crash #${id}, board reset #${resetId}, app reset ok`);
