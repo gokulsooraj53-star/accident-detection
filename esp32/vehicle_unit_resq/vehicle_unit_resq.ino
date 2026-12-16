@@ -4,18 +4,7 @@
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_Sensor.h>
 #include <math.h>
-#include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
-
-// ---------- ResQ 112 APP SETTINGS (CHANGE THIS) ----------
-#define WIFI_SSID      "your-wifi-name"       // CHANGE THIS (2.4 GHz only)
-#define WIFI_PASSWORD  "your-wifi-password"   // CHANGE THIS
-#define DEVICE_API_KEY "paste-device-key"     // CHANGE THIS (DEVICE_API_KEY from .env)
-#define DEVICE_LAT     8.913400               // CHANGE THIS (your location)
-#define DEVICE_LNG     76.632300
-#define SERVER_URL     "https://resq-112.onrender.com"
-#define DEVICE_ID      "esp32-car-01"
+#include "ResQClient.h"  // ResQ 112 app upload over WiFi (needs secrets.h in this folder)
 
 // ---------- VEHICLE UNIT PINS ----------
 #define LED_PIN       25
@@ -28,12 +17,16 @@
 
 // ---------- IMPACT THRESHOLDS ----------
 const float ACCEL_THRESHOLD = 28.0;  // m/s^2 deviation from gravity
-const float GYRO_THRESHOLD  = 14.0;  // rad/s
+const float GYRO_THRESHOLD  = 14.0;   // rad/s
 
 const unsigned long ALERT_RETRY_MS = 3000;
 const unsigned long DEBOUNCE_MS = 40;
 
-SX1278 radio = new Module(LORA_CS, LORA_DIO0, LORA_RESET, RADIOLIB_NC);
+// RA-02 / SX1278: CS, DIO0, RESET, DIO1
+SX1278 radio = new Module(
+  LORA_CS, LORA_DIO0, LORA_RESET, RADIOLIB_NC
+);
+
 Adafruit_MPU6050 mpu;
 
 bool alarmActive = false;
@@ -48,66 +41,32 @@ bool buzzerState = false;
 int impactCount = 0;
 float peakG = 0;
 
-// ---------- SEND TO APP ----------
-// Uploads run in their own task, in order (crash, then reset), so the buzzer,
-// button and LoRa never wait on the network (free server can take ~50 s to wake).
-struct AppJob { bool isCrash; float gForce; float tiltDeg; };
-QueueHandle_t appQueue;
+// ---------- ResQ 112 APP UPLOAD ----------
+// Runs in its own task: a slow server (free host waking up takes ~50 s) must never
+// freeze the buzzer, the reset button or the LoRa retries.
+struct ResqReport { float gForce; float tiltDeg; };
+ResqReport resqReport;
+volatile bool resqBusy = false;
 
-bool postToApp(const char *path, const String &body) {
-  for (int i = 0; i < 40 && WiFi.status() != WL_CONNECTED; i++) delay(500);
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("App: WiFi not connected");
-    return false;
+void resqTask(void *) {
+  bool ok = false;
+  for (int attempt = 0; attempt < 3 && !ok; attempt++) {
+    ok = resqSendCrash(resqReport.gForce, 0, resqReport.tiltDeg, false, DEVICE_LAT, DEVICE_LNG);
+    if (!ok) vTaskDelay(pdMS_TO_TICKS(5000));
   }
-
-  WiFiClientSecure client;
-  client.setInsecure();  // skips certificate check (fine for testing)
-
-  HTTPClient http;
-  http.setTimeout(60000);
-  if (!http.begin(client, String(SERVER_URL) + path)) return false;
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("X-Device-Key", DEVICE_API_KEY);
-
-  int code = http.POST(body);
-  Serial.printf("App POST %s -> %d %s\n", path, code, http.getString().c_str());
-  http.end();
-  return code == 201;
+  Serial.println(ok ? "ResQ app notified" : "ResQ app NOT notified (check WiFi / key)");
+  resqBusy = false;
+  vTaskDelete(NULL);
 }
 
-void appTask(void *) {
-  AppJob job;
-  for (;;) {
-    if (xQueueReceive(appQueue, &job, portMAX_DELAY) != pdTRUE) continue;
-
-    String body = String("{\"deviceId\":\"") + DEVICE_ID + "\"";
-    if (job.isCrash) {
-      body += String(",\"gForce\":") + String(job.gForce, 2) +
-              ",\"speedKmh\":0" +
-              ",\"rolloverAngleDeg\":" + String(job.tiltDeg, 1) +
-              ",\"airbagDeployed\":false" +
-              ",\"lat\":" + String(DEVICE_LAT, 6) +
-              ",\"lng\":" + String(DEVICE_LNG, 6);
-    }
-    body += "}";
-
-    const char *path = job.isCrash ? "/api/device/crash" : "/api/device/reset";
-    bool ok = false;
-    for (int attempt = 0; attempt < 3 && !ok; attempt++) {
-      ok = postToApp(path, body);
-      if (!ok) vTaskDelay(pdMS_TO_TICKS(5000));
-    }
-    Serial.println(ok ? "App notified" : "App NOT notified (check WiFi / key)");
-  }
+void notifyResqApp(float gForce, float tiltDeg) {
+  if (resqBusy) return;
+  resqBusy = true;
+  resqReport = {gForce, tiltDeg};
+  // TLS needs a large stack
+  if (xTaskCreate(resqTask, "resq", 16384, NULL, 1, NULL) != pdPASS) resqBusy = false;
 }
 
-void notifyApp(bool isCrash, float gForce = 0, float tiltDeg = 0) {
-  AppJob job = {isCrash, gForce, tiltDeg};
-  xQueueSend(appQueue, &job, 0);  // never blocks the alarm; drops only if 4 jobs are already waiting
-}
-
-// ---------- LORA ----------
 void sendLoRaMessage(const String &message) {
   Serial.print("Sending LoRa: ");
   Serial.println(message);
@@ -133,11 +92,10 @@ void activateAlarm(float gForce, float tiltDeg) {
 
   Serial.println("!!! ACCIDENT THRESHOLD DETECTED !!!");
   sendLoRaMessage("ACCIDENT;VEHICLE=01");
-  notifyApp(true, gForce, tiltDeg);
+  notifyResqApp(gForce, tiltDeg);
 }
 
 void resetAlarm() {
-  bool wasActive = alarmActive;
   alarmActive = false;
   impactCount = 0;
   peakG = 0;
@@ -148,11 +106,11 @@ void resetAlarm() {
 
   Serial.println("Alarm reset. Sending RESET message.");
 
+  // Repeat reset to improve the chance of gateway reception.
   for (int i = 0; i < 3; i++) {
     sendLoRaMessage("RESET;VEHICLE=01");
     delay(100);
   }
-  if (wasActive) notifyApp(false);  // stop the app's siren too
 }
 
 void setup() {
@@ -196,9 +154,8 @@ void setup() {
     }
   }
 
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);  // connects in the background
-  appQueue = xQueueCreate(4, sizeof(AppJob));
-  xTaskCreate(appTask, "app", 16384, NULL, 1, NULL);  // HTTPS needs a large stack
+  // Non-blocking: WiFi connects in the background; crash detection starts right away.
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   Serial.println("MPU6050 ready.");
   Serial.println("LoRa ready at 433 MHz.");
@@ -206,7 +163,7 @@ void setup() {
 }
 
 void loop() {
-  // ----- Reset button -----
+  // ----- Read and debounce reset button -----
   bool buttonReading = digitalRead(RESET_PIN);
 
   if (buttonReading != lastButtonReading) {
@@ -216,6 +173,8 @@ void loop() {
   if (millis() - lastDebounceTime >= DEBOUNCE_MS) {
     if (buttonReading != stableButtonState) {
       stableButtonState = buttonReading;
+
+      // Button pressed: GPIO27 connects to GND.
       if (stableButtonState == LOW) {
         resetAlarm();
       }
@@ -232,17 +191,23 @@ void loop() {
   float ay = accel.acceleration.y;
   float az = accel.acceleration.z;
 
-  float accelMagnitude = sqrt(ax * ax + ay * ay + az * az);
+  float accelMagnitude = sqrt(
+    ax * ax + ay * ay + az * az
+  );
+
+  // Subtract the approximate gravity magnitude.
   float dynamicAccel = fabs(accelMagnitude - 9.81);
 
   float gx = gyro.gyro.x;
   float gy = gyro.gyro.y;
   float gz = gyro.gyro.z;
 
-  float gyroMagnitude = sqrt(gx * gx + gy * gy + gz * gz);
+  float gyroMagnitude = sqrt(
+    gx * gx + gy * gy + gz * gz
+  );
 
   float gNow = accelMagnitude / 9.81;
-  float tiltDeg = atan2(sqrt(ax * ax + ay * ay), az) * 180.0 / PI;
+  float tiltDeg = atan2(sqrt(ax * ax + ay * ay), az) * 180.0 / PI;  // 0 = level, 90 = on its side
 
   Serial.print("Dynamic accel: ");
   Serial.print(dynamicAccel);
@@ -250,6 +215,7 @@ void loop() {
   Serial.print(gyroMagnitude);
   Serial.println(" rad/s");
 
+  // Require two consecutive threshold-crossing samples.
   bool impactDetected =
     (dynamicAccel >= ACCEL_THRESHOLD) ||
     (gyroMagnitude >= GYRO_THRESHOLD);
@@ -268,16 +234,18 @@ void loop() {
     }
   }
 
-  // ----- Alarm stays on until button is pressed -----
+  // ----- Keep alarm active until button is pressed -----
   if (alarmActive) {
     digitalWrite(LED_PIN, HIGH);
 
+    // Buzzer beeps while the LED remains ON.
     if (millis() - lastBuzzerChange >= 300) {
       lastBuzzerChange = millis();
       buzzerState = !buzzerState;
       digitalWrite(BUZZER_PIN, buzzerState ? HIGH : LOW);
     }
 
+    // Retry the alert periodically in case a packet was missed.
     if (millis() - lastAlertSent >= ALERT_RETRY_MS) {
       sendLoRaMessage("ACCIDENT;VEHICLE=01");
       lastAlertSent = millis();

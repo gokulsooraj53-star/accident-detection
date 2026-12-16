@@ -223,10 +223,9 @@ export default function App() {
     requestAiTriage(updatedTelemetry);
   };
 
-  // ESP32 feed: poll the server; a device crash runs the SOS flow, a device reset ends it.
+  // ESP32 crash feed: poll the server and run the SOS flow for each new device crash.
   const triggerRef = useRef(handleTriggerEmergency);
   triggerRef.current = handleTriggerEmergency;
-  const cancelRef = useRef<() => void>(() => {}); // set below, once handleCancelEmergency exists
   const audioMutedRef = useRef(audioMuted);
   audioMutedRef.current = audioMuted;
 
@@ -243,7 +242,6 @@ export default function App() {
           events: Array<{
             id: number;
             deviceId: string;
-            type: "crash" | "reset";
             gForce: number;
             speedKmh: number;
             rolloverAngleDeg: number;
@@ -260,10 +258,6 @@ export default function App() {
         const latest = data.events[data.events.length - 1];
         lastSeenId = data.latestId;
         if (!latest) return;
-        if (latest.type === "reset") {
-          cancelRef.current(); // board's reset button: stop the siren like the buzzer
-          return;
-        }
 
         const location =
           latest.lat !== undefined && latest.lng !== undefined
@@ -313,7 +307,6 @@ export default function App() {
       status: "CONTAINED",
     }));
   };
-  cancelRef.current = handleCancelEmergency;
 
   // Request AI Clinical Triage via Server API (with automatic fallback)
   const requestAiTriage = async (customTelemetry?: VehicleTelemetry) => {
