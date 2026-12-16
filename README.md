@@ -155,7 +155,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 1. On Render, go to **New → Blueprint**, pick this repository, and set:
    - `DEVICE_API_KEY`: the same value as on the ESP32
    - `GEMINI_API_KEY`: optional
-2. To redeploy after a push, use **Manual Deploy → Deploy latest commit** on the `resq-112` service.
+2. Install the **Render GitHub app** on this repository (GitHub → Settings → Applications → Render). Without it, GitHub never notifies Render of pushes and **Auto-Deploy: On Commit** never fires. With it, every push to `main` deploys automatically. **Manual Deploy → Deploy latest commit** still works anytime.
 
 Environment variables:
 
