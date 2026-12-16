@@ -268,7 +268,7 @@ export default function App() {
                 highwayMarker: `Device ${latest.deviceId}`,
               }
             : undefined;
-        if (!audioMutedRef.current) playEmergencySiren(3);
+        if (!audioMutedRef.current) playEmergencySiren(Infinity); // like the ESP32 buzzer: until reset
         setActiveTab("sos");
         triggerRef.current(
           "AUTOMATIC_CRASH_SENSOR",
@@ -292,6 +292,11 @@ export default function App() {
       clearInterval(timer);
     };
   }, []);
+
+  // Muting silences a siren that is already sounding.
+  useEffect(() => {
+    if (audioMuted) stopEmergencySiren();
+  }, [audioMuted]);
 
   // Cancel / Reset Emergency
   const handleCancelEmergency = () => {

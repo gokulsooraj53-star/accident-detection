@@ -22,6 +22,14 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
+// Browsers keep audio silent until the user taps the page once; unlock on that first tap
+// so a siren triggered later by the ESP32 (no tap of its own) can actually be heard.
+if (typeof window !== "undefined") {
+  const unlock = () => getAudioContext();
+  window.addEventListener("pointerdown", unlock, { once: true });
+  window.addEventListener("keydown", unlock, { once: true });
+}
+
 export function playCountdownBeep(frequency = 880, duration = 0.12) {
   try {
     const ctx = getAudioContext();
@@ -78,9 +86,12 @@ export function playEmergencySiren(durationSeconds = 4) {
     sirenOscillator = osc;
     sirenGain = gain;
 
-    setTimeout(() => {
-      stopEmergencySiren();
-    }, durationSeconds * 1000);
+    // Infinity = keep sounding until stopEmergencySiren() (setTimeout would fire at once)
+    if (Number.isFinite(durationSeconds)) {
+      setTimeout(() => {
+        stopEmergencySiren();
+      }, durationSeconds * 1000);
+    }
   } catch (e) {
     console.debug("Audio play error", e);
   }
