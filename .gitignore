@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# ESP32 device config with real values
+esp32/**/secrets.h

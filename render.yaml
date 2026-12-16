@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: resq-112
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DEVICE_API_KEY
+        sync: false # set in the Render dashboard
+      - key: GEMINI_API_KEY
+        sync: false # optional; AI triage falls back to built-in rules without it

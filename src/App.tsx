@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Navbar } from "./components/Navbar";
 import { SosConsole } from "./components/SosConsole";
 import { TacticalMap } from "./components/TacticalMap";
@@ -158,16 +158,18 @@ export default function App() {
   // Trigger Emergency SOS / Crash Workflow
   const handleTriggerEmergency = (
     source: IncidentRecord["source"],
-    telemetryOverride?: Partial<VehicleTelemetry>
+    telemetryOverride?: Partial<VehicleTelemetry>,
+    locationOverride?: Partial<IncidentRecord["location"]>
   ) => {
     const updatedTelemetry = {
       ...telemetry,
-      speedKmh: telemetryOverride?.speedKmh || 84,
-      gForce: telemetryOverride?.gForce || 14.8,
-      rolloverAngleDeg: telemetryOverride?.rolloverAngleDeg || 24.0,
+      speedKmh: telemetryOverride?.speedKmh ?? 84,
+      gForce: telemetryOverride?.gForce ?? 14.8,
+      rolloverAngleDeg: telemetryOverride?.rolloverAngleDeg ?? 24.0,
       airbagDeployed: telemetryOverride?.airbagDeployed ?? true,
       lastTelemetryPing: "Just now",
     };
+    const location = { ...incident.location, ...locationOverride };
 
     setTelemetry(updatedTelemetry);
 
@@ -180,7 +182,7 @@ export default function App() {
         minute: "2-digit",
         second: "2-digit",
       }),
-      coordinatesSent: `${incident.location.lat}° N, ${incident.location.lng}° E (${incident.location.highwayMarker})`,
+      coordinatesSent: `${location.lat}° N, ${location.lng}° E (${location.highwayMarker})`,
     }));
 
     const updatedUnits = incident.departmentUnits.map((u) => ({
@@ -197,6 +199,7 @@ export default function App() {
       status: "ACTIVE",
       severity: "CRITICAL_CODE_RED",
       source: source,
+      location,
       telemetrySnapshot: updatedTelemetry,
       contactNotificationsSent: notifications,
       departmentUnits: updatedUnits,
@@ -219,6 +222,76 @@ export default function App() {
 
     requestAiTriage(updatedTelemetry);
   };
+
+  // ESP32 crash feed: poll the server and run the SOS flow for each new device crash.
+  const triggerRef = useRef(handleTriggerEmergency);
+  triggerRef.current = handleTriggerEmergency;
+  const audioMutedRef = useRef(audioMuted);
+  audioMutedRef.current = audioMuted;
+
+  useEffect(() => {
+    let lastSeenId: number | null = null; // null = first poll: skip crashes from before the page opened
+    let stopped = false;
+
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/device/events?after=${lastSeenId ?? 0}`);
+        if (!res.ok) return;
+        const data: {
+          latestId: number;
+          events: Array<{
+            id: number;
+            deviceId: string;
+            gForce: number;
+            speedKmh: number;
+            rolloverAngleDeg: number;
+            airbagDeployed: boolean;
+            lat?: number;
+            lng?: number;
+          }>;
+        } = await res.json();
+        if (stopped) return;
+        if (lastSeenId === null) {
+          lastSeenId = data.latestId;
+          return;
+        }
+        const latest = data.events[data.events.length - 1];
+        lastSeenId = data.latestId;
+        if (!latest) return;
+
+        const location =
+          latest.lat !== undefined && latest.lng !== undefined
+            ? {
+                lat: latest.lat,
+                lng: latest.lng,
+                addressText: `Live GPS from device ${latest.deviceId}`,
+                highwayMarker: `Device ${latest.deviceId}`,
+              }
+            : undefined;
+        if (!audioMutedRef.current) playEmergencySiren(3);
+        setActiveTab("sos");
+        triggerRef.current(
+          "AUTOMATIC_CRASH_SENSOR",
+          {
+            gForce: latest.gForce,
+            speedKmh: latest.speedKmh,
+            rolloverAngleDeg: latest.rolloverAngleDeg,
+            airbagDeployed: latest.airbagDeployed,
+          },
+          location
+        );
+      } catch {
+        // Network blip: try again on the next tick.
+      }
+    };
+
+    poll();
+    const timer = setInterval(poll, 3000);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   // Cancel / Reset Emergency
   const handleCancelEmergency = () => {

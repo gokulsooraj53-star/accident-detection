@@ -3,8 +3,39 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
+import { timingSafeEqual } from "crypto";
 
 dotenv.config();
+
+// ESP32 crash events. shortcut: kept in memory, so a restart or a second instance loses them; move to a database for production.
+interface DeviceCrashEvent {
+  id: number;
+  receivedAt: string;
+  deviceId: string;
+  gForce: number;
+  speedKmh: number;
+  rolloverAngleDeg: number;
+  airbagDeployed: boolean;
+  lat?: number;
+  lng?: number;
+}
+const deviceEvents: DeviceCrashEvent[] = [];
+let lastDeviceEventId = 0;
+
+function deviceKeyMatches(provided: string): boolean {
+  const expected = process.env.DEVICE_API_KEY;
+  if (!expected || !provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+// Returns the number, or undefined when absent; null when present but invalid.
+function optionalNumber(v: unknown, min: number, max: number): number | undefined | null {
+  if (v === undefined || v === null || v === "") return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= min && n <= max ? n : null;
+}
 
 let geminiClient: GoogleGenAI | null = null;
 function getGemini(): GoogleGenAI | null {
@@ -16,13 +47,57 @@ function getGemini(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: "10mb" }));
 
   // Health check
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", timestamp: new Date().toISOString() });
+  });
+
+  // ESP32 crash report. Header: X-Device-Key: <DEVICE_API_KEY>
+  app.post("/api/device/crash", (req, res) => {
+    if (!process.env.DEVICE_API_KEY) {
+      return res.status(503).json({ success: false, error: "DEVICE_API_KEY is not configured on the server" });
+    }
+    if (!deviceKeyMatches(req.get("x-device-key") || "")) {
+      return res.status(401).json({ success: false, error: "Invalid device key" });
+    }
+
+    const body = req.body || {};
+    const gForce = optionalNumber(body.gForce, 0, 200);
+    const speedKmh = optionalNumber(body.speedKmh, 0, 400);
+    const rolloverAngleDeg = optionalNumber(body.rolloverAngleDeg, -180, 180);
+    const lat = optionalNumber(body.lat, -90, 90);
+    const lng = optionalNumber(body.lng, -180, 180);
+    if (gForce == null || speedKmh === null || rolloverAngleDeg === null || lat === null || lng === null) {
+      return res.status(400).json({
+        success: false,
+        error: "gForce (0-200) is required; speedKmh, rolloverAngleDeg, lat, lng must be valid numbers when sent",
+      });
+    }
+
+    const event: DeviceCrashEvent = {
+      id: ++lastDeviceEventId,
+      receivedAt: new Date().toISOString(),
+      deviceId: String(body.deviceId || "esp32").slice(0, 64),
+      gForce,
+      speedKmh: speedKmh ?? 0,
+      rolloverAngleDeg: rolloverAngleDeg ?? 0,
+      airbagDeployed: body.airbagDeployed === true || body.airbagDeployed === "true",
+      ...(lat !== undefined && lng !== undefined ? { lat, lng } : {}),
+    };
+    deviceEvents.push(event);
+    if (deviceEvents.length > 50) deviceEvents.shift();
+    console.log(`Device crash #${event.id} from ${event.deviceId}: ${event.gForce}G`);
+    res.status(201).json({ success: true, id: event.id });
+  });
+
+  // Dashboard polls this for crashes newer than ?after=<id>.
+  app.get("/api/device/events", (req, res) => {
+    const after = Number(req.query.after) || 0;
+    res.json({ latestId: lastDeviceEventId, events: deviceEvents.filter((e) => e.id > after) });
   });
 
   // AI Triage & Severity Workflow
