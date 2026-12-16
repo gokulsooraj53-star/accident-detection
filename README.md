@@ -5,6 +5,15 @@ When the unit in the vehicle detects an impact, the app automatically starts its
 
 **Live app:** https://resq-112.onrender.com
 
+### Install as a phone app
+
+ResQ 112 is an installable web app (PWA). It opens full-screen with its own icon, and there's nothing to download from a store.
+
+- **Android (Chrome):** open the live link, then tap **⋮ → Add to Home screen → Install**.
+- **iPhone (Safari):** open the live link, then tap **Share → Add to Home Screen**.
+
+The installed app always loads the latest deployed version. Keep it open, with the screen on, to hear the siren. After opening it, tap anywhere once to allow sound.
+
 ---
 
 ## What it does
@@ -182,3 +191,4 @@ React 19, Vite, Tailwind CSS v4, lucide-react, Express (`server.ts`), `@google/g
 5. **LoRa unit:** the existing MPU6050 + SX1278 unit was merged with the Wi-Fi upload. Uploads run in a background FreeRTOS task, so the buzzer, button and LoRa never wait on the network.
 6. **Siren:** the app siren sounds until reset, like the buzzer. Audio unlocks on the first tap, and mute silences it.
 7. **Two-way reset:** the module's reset button stops the app, and the app's Reset incident stops the module.
+8. **Installable app:** a web app manifest and app icons in `public/`, so the site installs to the home screen on Android and iPhone.
