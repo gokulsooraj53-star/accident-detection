@@ -1,0 +1,10 @@
+{
+  "name": "Remix ResQ 112 - Accident Detection \u0026 Emergency Response Network",
+  "description": "Comprehensive 112-integrated accident detection, V2V communication, multi-department dispatch, bystander reporting, local mentor network, and emergency management platform.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
